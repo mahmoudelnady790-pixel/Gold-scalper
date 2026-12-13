@@ -1,0 +1,15 @@
+[project]
+name = "gold_scalper"
+version = "0.1.0"
+description = "Offline research and validation for the XAUUSD MT5 scalping EA"
+requires-python = ">=3.10"
+dependencies = []
+
+[project.optional-dependencies]
+mt5 = ["MetaTrader5"]          # Windows only, used by tools/dump_symbol_spec.py
+research = ["pandas", "pyarrow", "numpy"]
+dev = ["pytest"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

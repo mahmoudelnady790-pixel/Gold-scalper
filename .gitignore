@@ -1,0 +1,24 @@
+# Secrets: never commit
+.env
+*.env
+secrets*
+credentials*
+*.key
+*.pem
+config/config.json
+config/*.local.json
+
+# Data and results (archived separately, too large for git)
+data/
+results/raw/
+*.parquet
+*.csv
+
+# MT5 build output
+*.ex5
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
