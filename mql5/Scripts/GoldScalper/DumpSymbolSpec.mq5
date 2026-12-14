@@ -4,7 +4,7 @@
 //| Sends no orders. Asks for no login data.                          |
 //+------------------------------------------------------------------+
 #property copyright "Gold Scalper project"
-#property version   "0.10"
+#property version   "1.00"
 #property script_show_inputs
 
 #include <GoldScalper/SymbolSpec.mqh>

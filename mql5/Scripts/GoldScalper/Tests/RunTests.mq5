@@ -3,7 +3,7 @@
 //| result is printed to the Experts log. Sends no orders.            |
 //+------------------------------------------------------------------+
 #property copyright "Gold Scalper project"
-#property version   "0.10"
+#property version   "1.00"
 
 #include <GoldScalper/Types.mqh>
 #include <GoldScalper/Config.mqh>

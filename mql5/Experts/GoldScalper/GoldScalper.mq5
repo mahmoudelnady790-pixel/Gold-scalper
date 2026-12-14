@@ -4,7 +4,7 @@
 //| Refuses to run on a real account (development rule 12).           |
 //+------------------------------------------------------------------+
 #property copyright "Gold Scalper project"
-#property version   "0.10"
+#property version   "1.00"
 
 #include <GoldScalper/Types.mqh>
 #include <GoldScalper/Logger.mqh>
