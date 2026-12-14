@@ -47,7 +47,7 @@ void TestConfig()
    Check(!CConfigLoader::FromText(t, c, e, u), "2 positions rejected");
 
    t = BaseConfig("true", "");
-   StringReplace(t, "\"MAX_RISK_PER_TRADE_PCT\": 1.0", "\"MAX_RISK_PER_TRADE_PCT\": 2.0");
+   StringReplace(t, "\"MAX_RISK_PER_TRADE_PCT\": 1.0", "\"MAX_RISK_PER_TRADE_PCT\": 12.0");
    Check(!CConfigLoader::FromText(t, c, e, u), "risk above hard cap rejected");
 
    t = BaseConfig("true", "");

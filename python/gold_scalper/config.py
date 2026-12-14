@@ -37,7 +37,7 @@ SCHEMA: dict[str, tuple[type, bool]] = {
     "MAX_SPREAD_POINTS": (int, True),
 }
 
-HARD_MAX_RISK_PCT = 1.0  # D2: absolute maximum
+HARD_MAX_RISK_PCT = 10.0  # D2 (revised 2026-12-14): absolute maximum
 ALLOWED_CLOSE_POLICIES = {"close_all_bot_positions"}  # D6
 SESSION_RE = re.compile(r"^([01]\d|2[0-3]):[0-5]\d-([01]\d|2[0-3]):[0-5]\d$")
 

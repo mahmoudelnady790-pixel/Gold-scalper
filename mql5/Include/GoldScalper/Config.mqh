@@ -6,7 +6,7 @@
 #ifndef GS_CONFIG_MQH
 #define GS_CONFIG_MQH
 
-#define GS_HARD_MAX_RISK_PCT 1.0   // D2
+#define GS_HARD_MAX_RISK_PCT 10.0  // D2 revised 2026-12-14
 
 //--- minimal parser for a flat JSON object: {"KEY": value, ...}
 class CFlatJson
@@ -215,7 +215,7 @@ public:
       if(!j.GetLong("MAX_SPREAD_POINTS", cfg.maxSpreadPoints))          Add(errors, "MAX_SPREAD_POINTS");
       if(errors != "") { errors = "missing or wrong type: " + errors; return false; }
 
-      if(!(cfg.maxRiskPct > 0 && cfg.maxRiskPct <= GS_HARD_MAX_RISK_PCT)) Add(errors, "MAX_RISK_PER_TRADE_PCT out of (0,1]");
+      if(!(cfg.maxRiskPct > 0 && cfg.maxRiskPct <= GS_HARD_MAX_RISK_PCT)) Add(errors, "MAX_RISK_PER_TRADE_PCT out of (0,10]");
       if(!(cfg.riskPct > 0 && cfg.riskPct <= cfg.maxRiskPct))            Add(errors, "RISK_PER_TRADE_PCT out of (0,MAX]");
       if(cfg.maxOpenPositions != 1)                                       Add(errors, "MAX_OPEN_POSITIONS must be 1 (D5)");
       if(cfg.targetClosePolicy != "close_all_bot_positions")              Add(errors, "TARGET_CLOSE_POLICY");

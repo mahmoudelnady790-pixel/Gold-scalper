@@ -53,7 +53,7 @@ def test_fully_decided_config_passes():
 
 def test_risk_above_hard_cap_rejected():
     cfg = full_config()
-    cfg["MAX_RISK_PER_TRADE_PCT"] = 2.0
+    cfg["MAX_RISK_PER_TRADE_PCT"] = 12.0
     assert not C.validate(cfg).ok
 
 
