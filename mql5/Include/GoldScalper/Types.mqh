@@ -4,7 +4,7 @@
 #ifndef GS_TYPES_MQH
 #define GS_TYPES_MQH
 
-#define GS_VERSION "0.1.0-phase1"
+#define GS_VERSION "0.3.0-phase3"
 
 // Four decisions the engine may return. WAIT is always the default (R6).
 enum ENUM_GS_DECISION
@@ -49,16 +49,34 @@ string DecisionToString(const ENUM_GS_DECISION d)
      }
   }
 
-// Output of the analysis layers (Phase 3 fills it).
+// Output of the analysis layers (Phase 3). Prices are EMPTY_VALUE when unknown.
 struct SMarketView
   {
    bool              ready;
    ENUM_GS_REGIME    regime;
-   int               trendDirH1;      // -1, 0, +1
+   int               trendDirH1;      // -1, 0, +1 (close vs EMA20 vs EMA50)
    int               trendDirH4;
+   double            adxH1;
    double            atrM1;
    double            atrM15;
+   double            volRatio;        // ATR(M15) / median ATR(M15) over one day
+   double            rsiM1;
+   double            rsiM15;
+   int               structure;       // +1 last close broke a swing high, -1 a swing low
+   double            swingHigh;
+   double            swingLow;
+   double            prevDayHigh;
+   double            prevDayLow;
+   double            asianHigh;
+   double            asianLow;
+   int               sweepDir;        // last closed M15 bar: +1 swept a low and closed back above, -1 the reverse
+   string            sweepLevel;
+   double            resistance;      // nearest swing high above price
+   double            support;         // nearest swing low below price
+   int               tickRatePerMin;
+   double            tickImbalance;   // -1..+1 over the last 100 bid changes
    double            spreadPoints;
+   bool              spreadOk;
    bool              inSession;
    bool              newsBlackout;
   };

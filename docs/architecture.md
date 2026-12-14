@@ -8,7 +8,7 @@ One MQL5 Expert Advisor makes every live decision. Python works offline only. De
 OnTick
   MarketData.OnTick()                 latest tick, spread
   Features.OnTick / OnNewBar(tf)      incremental; bar features only on closed bars
-  MarketAnalysis.Evaluate(view)       regime, trend H1/H4, structure, liquidity, volatility, session, news
+  MarketAnalysis.View(view)           regime, trend H1/H4, structure, liquidity, S/R, momentum, volatility, ticks, spread, session, news
      not ready -> WAIT
   PositionManager.Manage(view)        BE, trailing, structure/momentum/time/emergency exits
   Guardrails.CanOpenNew(cfg)          target lock, daily/weekly loss, cooldown, trade cap, TRADING_ENABLED
@@ -31,8 +31,10 @@ OnTimer (1 s)      -> config reload, state persistence, connection check
 | Symbol specs | `SymbolSpec.mqh` | `CSymbolSpecReader::Read(symbol, spec, err)`, `IsRealAccount()` | 1 |
 | Server time | `ServerTime.mqh` | `DayKey`, `WeekKey`, `InWindow` (server time only) | 1 |
 | Market data | `MarketData.mqh` | `OnTick`, `SpreadPoints`, `IsNewBar(tf)` | 1 (tick buffers: 2) |
-| Features | `Features.mqh` | `OnTick`, `OnNewBar`, `Ready` | 3 |
-| Market analysis | `MarketAnalysis.mqh` | `Evaluate(features, view)` | 3 |
+| Indicators | `Indicators.mqh` | streaming `CEma`, `CWilderAtr`, `CRsi`, `CAdx`, `CRollingMedian`, `CSwings` | 3 |
+| Features | `Features.mqh` | `Init` (history warm-up), `OnTick` (tick stats), `OnNewBar(tf)` | 3 |
+| Market analysis | `MarketAnalysis.mqh` | `UpdateM1/M15/H1/H4`, `Regime`, `View(...)` fills `SMarketView` | 3 |
+| News | `News.mqh` | `Refresh(now)`, `InBlackout(now, before, after)`; unknown state = blackout | 3 |
 | Strategy | `Strategy.mqh` | `CStrategyBase::Evaluate(view, signal)` | 4 |
 | Scoring | `Scoring.mqh` | `Decide(view, candidates[], chosen)` | 5 |
 | Risk | `Risk.mqh` | `Approve(signal, spec, cfg, volume, reason)` | 6 |
