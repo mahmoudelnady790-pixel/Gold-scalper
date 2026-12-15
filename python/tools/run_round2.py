@@ -74,10 +74,11 @@ def main() -> int:
             report["candidates"][name] = {"signals": len(sigs), "counts": cnt, "verdict": "no trades"}
             continue
         acc = {}
-        # user's choice 2026-12-15: 4% per trade, 20% daily loss cap (3 trades a day still caps a day at ~12%);
+        # user choice 2026-12-15: 4% per trade, 20% daily loss cap, max 5 entries a day;
         # 1% and 2% shown for comparison with a 3x daily cap
         for rp in (1.0, 2.0, 4.0):
-            taken, summ = run_account(raw, a.start_units, rp, daily_loss_pct=20.0 if rp == 4.0 else 3 * rp)
+            taken, summ = run_account(raw, a.start_units, rp, daily_loss_pct=20.0 if rp == 4.0 else 3 * rp,
+                                      max_trades_day=5 if rp == 4.0 else 3)
             acc[str(rp)] = summ
             if rp == 4.0:
                 t = taken
