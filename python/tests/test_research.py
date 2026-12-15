@@ -171,3 +171,37 @@ def test_cost_stress_does_not_change_spread_filter_decisions():
     assert len(simulate(M1Market(m1), sig, c)[0]) == 1
     tr, _ = simulate(M1Market(m1), sig, stress(c))
     assert len(tr) == 1 and tr[0].pnl_usd == pytest.approx(-0.45 - 2 * 0.045)   # stressed spread + slippage
+
+
+# ---- round 3 -------------------------------------------------------------------------------
+from gold_scalper.research.round3 import CANDIDATES3, bollinger, build_frame3  # noqa: E402
+
+
+def test_bollinger_matches_pandas_population_std():
+    x = np.random.default_rng(5).normal(0, 1, 60).cumsum()
+    mid, up, lo = bollinger(x, 20, 2.5)
+    s = pd.Series(x)
+    assert mid[-1] == pytest.approx(s.rolling(20).mean().iloc[-1])
+    assert up[-1] == pytest.approx(s.rolling(20).mean().iloc[-1] + 2.5 * s.rolling(20).std(ddof=0).iloc[-1])
+    assert np.isnan(mid[18]) and not np.isnan(mid[19])
+
+
+def test_round3_candidates_no_lookahead_and_fire():
+    m15 = synthetic_m15(1600)
+    f = build_frame3(m15, resample(m15, "1h"))
+    cut = f["time"].iloc[1100]
+    fp = build_frame3(m15[m15["time"] + pd.Timedelta(minutes=15) <= cut], resample(m15, "1h"))
+    for name, fn in CANDIDATES3.items():
+        a = [(s.time, s.direction, round(s.sl_dist, 9), round(s.tp_dist, 9)) for s in fn(f) if s.time <= cut]
+        b = [(s.time, s.direction, round(s.sl_dist, 9), round(s.tp_dist, 9)) for s in fn(fp)]
+        assert a == b, name
+    assert len(CANDIDATES3["N1_mean_reversion"](f)) > 0
+
+
+def test_n2_fires_on_strong_ny_open_bar_only():
+    t = pd.to_datetime(["2026-01-05 16:30", "2026-01-05 16:45", "2026-01-06 16:45"])
+    f = pd.DataFrame({"time": t, "open": [100, 100, 100], "high": [101, 106, 101.2], "low": [99, 99.8, 99.9],
+                      "close": [100, 105.8, 100.0], "atr": [2.0, 2.0, 2.0]})
+    sigs = CANDIDATES3["N2_ny_open_momentum"](f)
+    assert len(sigs) == 1 and sigs[0].direction == 1 and sigs[0].time == t[1]
+    assert sigs[0].sl_dist == pytest.approx(6.0 + 0.2) and sigs[0].tp_dist == pytest.approx(12.4)

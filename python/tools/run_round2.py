@@ -21,20 +21,24 @@ from gold_scalper.features.news import load_events  # noqa: E402
 from gold_scalper.research import validation as V  # noqa: E402
 from gold_scalper.research.round2 import (CANDIDATES, NEWS_MIN, SESSIONS_ALL, BE_AT_R, MAX_MINUTES, RR,  # noqa: E402
                                           build_frame, run_account)
+from gold_scalper.research.round3 import CANDIDATES3, build_frame3  # noqa: E402
 from gold_scalper.research.sim import Costs, M1Market, Signal, simulate, stress, trades_frame  # noqa: E402
 from gold_scalper.research.strategies import news_mask, session_mask  # noqa: E402
 from tools.market_profile import load_bars, session_of  # noqa: E402
 
 
-def random_entry(f, market, costs, n, sl_pool, events, seeds=10):
+def random_entry(f, market, costs, n, pool, events, seeds=10):
+    """A12: random time (in session, outside news) and random side, with exits drawn from the candidate's own
+    signals (stop, target, time stop, break-even), same costs."""
     ok = session_mask(f["time"], SESSIONS_ALL) & ~news_mask(f["time"], events, NEWS_MIN, NEWS_MIN) & f["atr"].notna().to_numpy()
     cand = f[ok].reset_index(drop=True)
     exps = []
     for sd in range(seeds):
         rng = np.random.default_rng(200 + sd)
         pick = np.sort(rng.choice(len(cand), size=min(n * 3, len(cand)), replace=False))
-        sigs = [Signal(cand["time"][i], int(rng.choice([-1, 1])), float(sl), RR * float(sl), MAX_MINUTES, "random",
-                       atr=float(cand["atr"][i]), be_at_r=BE_AT_R) for i, sl in zip(pick, rng.choice(sl_pool, size=len(pick)))]
+        tmpl = rng.integers(0, len(pool), size=len(pick))
+        sigs = [Signal(cand["time"][i], int(rng.choice([-1, 1])), pool[j].sl_dist, pool[j].tp_dist, pool[j].max_minutes,
+                       "random", atr=float(cand["atr"][i]), be_at_r=pool[j].be_at_r) for i, j in zip(pick, tmpl)]
         tr, _ = simulate(market, sigs, costs, seed=sd)
         df = trades_frame(tr).head(n)
         exps.append(float(df["r"].mean()) if len(df) else 0.0)
@@ -50,6 +54,7 @@ def main() -> int:
     ap.add_argument("--log", type=Path)
     ap.add_argument("--commission", type=float, default=0.0)
     ap.add_argument("--start-units", type=float, default=885.0)
+    ap.add_argument("--round", type=int, default=2, choices=[2, 3])
     a = ap.parse_args()
     t0 = time.time()
     out = a.out_dir
@@ -58,15 +63,21 @@ def main() -> int:
     bars = load_bars(a.data_dir)
     views = pd.read_parquet(a.views)
     f = build_frame(bars["M15"], bars["H1"], views)
+    cands = CANDIDATES
+    if a.round == 3:
+        # round 3 reads its own features; regime labels still come from the Phase 3 views (reporting only)
+        f = build_frame3(bars["M15"], bars["H1"]).merge(f[["time", "regime_name"]], on="time", how="left")
+        cands = CANDIDATES3
     events = load_events(a.news) if a.news and a.news.exists() else None
     market = M1Market(bars["M1"])
     costs = Costs(commission_usd_per_001=a.commission, max_spread_atr=0.10)
-    print(f"loaded in {time.time() - t0:.0f} s; M15 rows {len(f)}, H1 trend up/down share "
-          f"{(f.h1_trend == 1).mean():.1%}/{(f.h1_trend == -1).mean():.1%}, news {len(events or [])}")
+    extra = (f"H1 trend up/down share {(f.h1_trend == 1).mean():.1%}/{(f.h1_trend == -1).mean():.1%}" if "h1_trend" in f
+             else f"H1 ADX<20 share {(f.adx_h1 < 20).mean():.1%}")
+    print(f"loaded in {time.time() - t0:.0f} s; M15 rows {len(f)}, {extra}, news {len(events or [])}")
 
     regime_at = f.set_index("time")["regime_name"]
-    report = {"costs": costs.__dict__, "start_units": a.start_units, "candidates": {}}
-    for name, fn in CANDIDATES.items():
+    report = {"round": a.round, "costs": costs.__dict__, "start_units": a.start_units, "candidates": {}}
+    for name, fn in cands.items():
         sigs = fn(f, events)
         tr, cnt = simulate(market, sigs, costs)
         raw = trades_frame(tr)
@@ -96,7 +107,7 @@ def main() -> int:
         wf_pos = float((q > 0).mean())
         mc = V.monte_carlo(t["r"].to_numpy())
         groups = {c: V.group_table(t, c) for c in ("regime", "year", "session")}
-        rnd = random_entry(f, market, costs, len(t), np.array([s.sl_dist for s in sigs]), events)
+        rnd = random_entry(f, market, costs, len(t), sigs, events)
         beats = sum(m["exp_r"] > x for x in rnd)
         A = {
             "A1_pf_gt_1.3": m["pf"] > 1.3,
@@ -115,21 +126,21 @@ def main() -> int:
                "exit_reasons": t["reason"].value_counts().to_dict(), "mean_sl_usd": float(t["sl_dist"].mean()),
                "acceptance": A, "passed_screening": all(A.values())}
         report["candidates"][name] = res
-        log.add(phase=4, stage="round2_screen_full_history", strategy=name, params="fixed (round2.py)", metrics=m,
+        log.add(phase=4, stage=f"round{a.round}_screen_full_history", strategy=name, params=f"fixed (round{a.round}.py)", metrics=m,
                 stress=m_st, acceptance=A, beats_random=beats, account=acc)
         t.to_parquet(out / f"trades_{name}.parquet", index=False)
         print(f"== {name}: {m['trades']} trades PF {m['pf']:.2f} exp {m['exp_r']:.3f}R passed={res['passed_screening']}")
     report["trials_logged_total"] = log.count()
     report["runtime_s"] = round(time.time() - t0)
-    (out / "round2_results.json").write_text(json.dumps(report, indent=2, default=str), encoding="utf-8")
+    (out / f"round{a.round}_results.json").write_text(json.dumps(report, indent=2, default=str), encoding="utf-8")
     md = to_markdown(report)
-    (out / "round2_results.md").write_text(md, encoding="utf-8")
+    (out / f"round{a.round}_results.md").write_text(md, encoding="utf-8")
     print(md)
     return 0
 
 
 def to_markdown(r: dict) -> str:
-    L = ["# Round 2 screening (history 2024-2026, already seen: screening only)", "",
+    L = [f"# Round {r.get('round', 2)} screening (history 2024-2026, already seen: screening only)", "",
          f"Start {r['start_units']} units (cents, or $ on the standard mirror). Trials logged in total: "
          f"{r['trials_logged_total']}. Runtime {r['runtime_s']} s.", ""]
     for name, s in r["candidates"].items():
