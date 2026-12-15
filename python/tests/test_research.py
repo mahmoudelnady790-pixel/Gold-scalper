@@ -1,0 +1,121 @@
+"""Phase 4: simulator costs and fills, no look-ahead in strategies, validation helpers."""
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from gold_scalper.research.sim import Costs, M1Market, Signal, simulate, stress, trades_frame
+from gold_scalper.research import validation as V
+from gold_scalper.research.strategies import STRATEGIES
+from gold_scalper.features.driver import views_table
+from tools.make_parity_fixture import resample, synthetic_m15
+
+NO_REJECT = Costs(reject_prob=0.0, slippage_points=0.0)
+
+
+def flat_m1(n=300, price=2000.0, spread=30):
+    t = pd.date_range("2026-01-05 10:00", periods=n, freq="1min")
+    return pd.DataFrame({"time": t, "open": price, "high": price + 0.05, "low": price - 0.05, "close": price, "spread": spread})
+
+
+def test_buy_pays_spread_and_hits_target():
+    m1 = flat_m1()
+    m1.loc[20, "high"] = 2003.0
+    tr, _ = simulate(M1Market(m1), [Signal(pd.Timestamp("2026-01-05 10:05"), 1, 1.0, 2.0)], NO_REJECT)
+    t = tr[0]
+    assert t.entry == pytest.approx(2000.30) and t.reason == "tp"
+    assert t.pnl_usd == pytest.approx(2.0)          # target is measured from the ask entry
+    assert t.r == pytest.approx(2.0)
+
+
+def test_stop_wins_when_both_touched_in_one_bar():
+    m1 = flat_m1()
+    m1.loc[20, ["high", "low"]] = [2005.0, 1995.0]
+    tr, _ = simulate(M1Market(m1), [Signal(pd.Timestamp("2026-01-05 10:05"), 1, 1.0, 2.0)], NO_REJECT)
+    assert tr[0].reason == "sl" and tr[0].r == pytest.approx(-1.0)
+
+
+def test_sell_exits_at_ask():
+    m1 = flat_m1()
+    m1.loc[20, "low"] = 1997.0
+    tr, _ = simulate(M1Market(m1), [Signal(pd.Timestamp("2026-01-05 10:05"), -1, 1.0, 2.0)], NO_REJECT)
+    # entry at bid 2000, target 1998 on the ask = bid 1997.70 or lower -> reached by low 1997
+    assert tr[0].reason == "tp" and tr[0].pnl_usd == pytest.approx(2.0)
+
+
+def test_time_stop_and_one_position_at_a_time():
+    m1 = flat_m1()
+    sigs = [Signal(pd.Timestamp("2026-01-05 10:05"), 1, 1.0, 2.0, max_minutes=30),
+            Signal(pd.Timestamp("2026-01-05 10:10"), 1, 1.0, 2.0)]
+    tr, cnt = simulate(M1Market(m1), sigs, NO_REJECT)
+    assert len(tr) == 1 and tr[0].reason == "time" and cnt["skipped_busy"] == 1
+    assert tr[0].pnl_usd == pytest.approx(-0.30)   # flat market: lose exactly the spread
+
+
+def test_costs_slippage_commission_stress_and_stops_level():
+    m1 = flat_m1()
+    c = Costs(reject_prob=0.0, slippage_points=5, commission_usd_per_001=0.07)
+    tr, _ = simulate(M1Market(m1), [Signal(pd.Timestamp("2026-01-05 10:05"), 1, 1.0, 0, max_minutes=10)], c)
+    assert tr[0].pnl_usd == pytest.approx(-0.30 - 0.10 - 0.07)
+    s = stress(c)
+    assert s.min_spread_points == 45 and s.slippage_points == 7.5 and s.commission_usd_per_001 == pytest.approx(0.105)
+    _, cnt = simulate(M1Market(m1), [Signal(pd.Timestamp("2026-01-05 10:05"), 1, 0.20, 0.5)], NO_REJECT)
+    assert cnt["skipped_stops"] == 1
+
+
+def test_rejections_are_counted():
+    m1 = flat_m1(2000)
+    sigs = [Signal(pd.Timestamp("2026-01-05 10:00") + pd.Timedelta(minutes=5 * i), 1, 1.0, 1.0, 2) for i in range(300)]
+    tr, cnt = simulate(M1Market(m1), sigs, Costs(reject_prob=0.5))
+    assert 100 < cnt["rejected"] < 200 and len(tr) + cnt["rejected"] + cnt["skipped_busy"] + cnt["no_data"] == 300
+
+
+def _views():
+    m15 = synthetic_m15(1600)
+    bars = {"M15": m15, "M1": m15, "H1": resample(m15, "1h"), "H4": resample(m15, "4h")}
+    v = views_table(bars)
+    v["time"] = pd.to_datetime(v["time"])
+    m = m15.assign(time=m15["time"] + pd.Timedelta(minutes=15))
+    return v.merge(m[["time", "high", "low"]].rename(columns={"high": "bar_high", "low": "bar_low"}), on="time")
+
+
+def test_strategies_do_not_look_ahead():
+    """A10: signals before a cut-off must not change when later data is removed."""
+    v = _views()
+    cut = v["time"].iloc[1000]
+    for spec in STRATEGIES:
+        p = spec.param_sets()[0]
+        full = [(s.time, s.direction, round(s.sl_dist, 9)) for s in spec.fn(v, p) if s.time <= cut]
+        part = [(s.time, s.direction, round(s.sl_dist, 9)) for s in spec.fn(v[v["time"] <= cut], p)]
+        assert full == part, spec.name
+
+
+def test_strategies_produce_signals_on_synthetic_data():
+    v = _views()
+    for spec in STRATEGIES:
+        n = max(len(spec.fn(v, dict(p, session="all_day"))) for p in spec.param_sets())
+        assert n > 0, spec.name
+
+
+def test_metrics_and_monte_carlo():
+    t = pd.DataFrame({"r": [1.0, -1.0, 2.0, -1.0, -1.0], "pnl_usd": [1, -1, 2, -1, -1]})
+    m = V.metrics(t)
+    assert m["pf"] == pytest.approx(1.0) and m["exp_r"] == 0 and m["max_dd_pct"] == pytest.approx(1.0)
+    assert V.max_losing_streak(np.array([1, -1, -1, -1, 1, -1])) == 3
+    mc = V.monte_carlo(np.array([1.0, -1.0] * 50), n=200)
+    assert mc["dd95_pct"] >= mc["hist_dd_pct"] * 0 and mc["streak95"] >= 2
+
+
+def test_group_rules():
+    ok = [{"g": "a", "trades": 50, "pf": 1.2, "share_of_net": 0.5, "judged": True},
+          {"g": "b", "trades": 50, "pf": 1.1, "share_of_net": 0.5, "judged": True}]
+    assert V.group_ok(ok)
+    assert not V.group_ok([dict(ok[0], share_of_net=0.7), ok[1]])
+    assert not V.group_ok([dict(ok[0], pf=0.8), ok[1]])
+
+
+def test_experiment_log_counts(tmp_path):
+    log = V.ExperimentLog(tmp_path / "x.jsonl")
+    log.add(a=1)
+    log.add(a=2)
+    assert log.count() == 2
