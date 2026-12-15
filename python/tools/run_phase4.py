@@ -111,10 +111,12 @@ def main() -> int:
         df = s["trades"]
         t_oos = df[df["signal_time"] >= oos]
         m_oos = V.metrics(t_oos)
-        # A4: rerun OOS signals with +50% costs
+        # A4: rerun the same OOS signals, same seed, normal vs +50% costs (like-for-like comparison)
         sig_oos = [x for x in s["signals"] if x.time >= oos]
-        tr_st, _ = simulate(market, sig_oos, stress(costs))
+        tr_st, _ = simulate(market, sig_oos, stress(costs), seed=7)
+        tr_bs, _ = simulate(market, sig_oos, costs, seed=7)
         m_st = V.metrics(trades_frame(tr_st))
+        m_bs = V.metrics(trades_frame(tr_bs))
         # A8: anchored walk-forward by quarter, re-selecting on all data before each quarter
         wf = []
         for q in pd.period_range(pd.Timestamp("2024-07-01"), v["time"].max(), freq="Q"):
@@ -149,7 +151,7 @@ def main() -> int:
             "A12_beats_9_of_10_random": beats >= 9,
         }
         res.update({
-            "chosen_params": p, "in_sample": m_is, "oos": m_oos, "oos_cost_stress": m_st, "counts": s["counts"],
+            "chosen_params": p, "in_sample": m_is, "oos": m_oos, "oos_cost_stress": m_st, "oos_same_seed_base": m_bs, "counts": s["counts"],
             "walk_forward": wf, "walk_forward_positive_share": wf_pos, "monte_carlo": mc,
             "groups_oos": groups, "years_all": groups_all_years, "random_entry_exp_r": rnd, "beats_random": beats,
             "oos_exit_reasons": t_oos["reason"].value_counts().to_dict() if len(t_oos) else {},
@@ -189,7 +191,7 @@ def to_markdown(r: dict) -> str:
             continue
         L += [f"Chosen on in-sample only: `{s['chosen_params']}`", "",
               "| | trades | PF | exp R | exp $/0.01 lot | win | max DD % (0.5% risk) |", "| --- | --- | --- | --- | --- | --- | --- |"]
-        for k in ("in_sample", "oos", "oos_cost_stress"):
+        for k in ("in_sample", "oos", "oos_same_seed_base", "oos_cost_stress"):
             m = s[k]
             L.append(f"| {k} | {m['trades']} | {_f(m['pf'],2)} | {_f(m['exp_r'])} | {_f(m['exp_usd_001'])} | "
                      f"{_f(m['win_rate'],2)} | {_f(m['max_dd_pct'],2)} |")
