@@ -74,11 +74,11 @@ def main() -> int:
             report["candidates"][name] = {"signals": len(sigs), "counts": cnt, "verdict": "no trades"}
             continue
         acc = {}
-        # user's choice 2026-12-15: medium risk = 2% per trade, 6% daily loss cap; 1% and 3% shown for comparison
-        for rp in (1.0, 2.0, 3.0):
+        # user's choice 2026-12-15: 4% per trade, 12% daily loss cap; 1% and 2% shown for comparison
+        for rp in (1.0, 2.0, 4.0):
             taken, summ = run_account(raw, a.start_units, rp, daily_loss_pct=3 * rp)
             acc[str(rp)] = summ
-            if rp == 2.0:
+            if rp == 4.0:
                 t = taken
         if t.empty:
             t = raw.copy()
@@ -138,7 +138,7 @@ def to_markdown(r: dict) -> str:
         m, b, st = s["metrics"], s["same_seed_base"], s["cost_stress"]
         L += [f"Signals {s['signals']}; sim counts {s['counts']}", "",
               "| | trades | PF | exp R | exp $/0.01 lot | win | max DD % at 0.5% |", "| --- | --- | --- | --- | --- | --- | --- |"]
-        for k, x in (("taken (daily rules, 2%)", m), ("all signals, base", b), ("all signals, +50% costs", st)):
+        for k, x in (("taken (daily rules, 4%)", m), ("all signals, base", b), ("all signals, +50% costs", st)):
             L.append(f"| {k} | {x['trades']} | {x['pf']:.2f} | {x['exp_r']:.3f} | {x['exp_usd_001']:.3f} | {x['win_rate']:.2f} | {x['max_dd_pct']:.2f} |")
         mc = s["monte_carlo"]
         L += ["", "Quarters exp R: " + ", ".join(f"{k}:{v:+.2f}" for k, v in s["quarters"].items()) +
