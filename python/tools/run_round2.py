@@ -1,0 +1,162 @@
+"""Round 2 screening run on history (cent-account plan). Pre-registered, fixed settings, no grid.
+
+usage: python tools/run_round2.py DATA_DIR OUT_DIR --views phase3_views_m15.parquet [--news news_events.csv]
+       [--log reports/phase4/experiment_log.jsonl] [--commission 0] [--start-units 885]
+History 2024-2026 was already seen in round 1, so this is screening only. The real verdict is the forward demo.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from gold_scalper.features.news import load_events  # noqa: E402
+from gold_scalper.research import validation as V  # noqa: E402
+from gold_scalper.research.round2 import (CANDIDATES, NEWS_MIN, SESSIONS_ALL, BE_AT_R, MAX_MINUTES, RR,  # noqa: E402
+                                          build_frame, run_account)
+from gold_scalper.research.sim import Costs, M1Market, Signal, simulate, stress, trades_frame  # noqa: E402
+from gold_scalper.research.strategies import news_mask, session_mask  # noqa: E402
+from tools.market_profile import load_bars, session_of  # noqa: E402
+
+
+def random_entry(f, market, costs, n, sl_pool, events, seeds=10):
+    ok = session_mask(f["time"], SESSIONS_ALL) & ~news_mask(f["time"], events, NEWS_MIN, NEWS_MIN) & f["atr"].notna().to_numpy()
+    cand = f[ok].reset_index(drop=True)
+    exps = []
+    for sd in range(seeds):
+        rng = np.random.default_rng(200 + sd)
+        pick = np.sort(rng.choice(len(cand), size=min(n * 3, len(cand)), replace=False))
+        sigs = [Signal(cand["time"][i], int(rng.choice([-1, 1])), float(sl), RR * float(sl), MAX_MINUTES, "random",
+                       atr=float(cand["atr"][i]), be_at_r=BE_AT_R) for i, sl in zip(pick, rng.choice(sl_pool, size=len(pick)))]
+        tr, _ = simulate(market, sigs, costs, seed=sd)
+        df = trades_frame(tr).head(n)
+        exps.append(float(df["r"].mean()) if len(df) else 0.0)
+    return exps
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("data_dir", type=Path)
+    ap.add_argument("out_dir", type=Path)
+    ap.add_argument("--views", type=Path, required=True)
+    ap.add_argument("--news", type=Path)
+    ap.add_argument("--log", type=Path)
+    ap.add_argument("--commission", type=float, default=0.0)
+    ap.add_argument("--start-units", type=float, default=885.0)
+    a = ap.parse_args()
+    t0 = time.time()
+    out = a.out_dir
+    out.mkdir(parents=True, exist_ok=True)
+    log = V.ExperimentLog(a.log or out / "experiment_log.jsonl")
+    bars = load_bars(a.data_dir)
+    views = pd.read_parquet(a.views)
+    f = build_frame(bars["M15"], bars["H1"], views)
+    events = load_events(a.news) if a.news and a.news.exists() else None
+    market = M1Market(bars["M1"])
+    costs = Costs(commission_usd_per_001=a.commission, max_spread_atr=0.10)
+    print(f"loaded in {time.time() - t0:.0f} s; M15 rows {len(f)}, H1 trend up/down share "
+          f"{(f.h1_trend == 1).mean():.1%}/{(f.h1_trend == -1).mean():.1%}, news {len(events or [])}")
+
+    regime_at = f.set_index("time")["regime_name"]
+    report = {"costs": costs.__dict__, "start_units": a.start_units, "candidates": {}}
+    for name, fn in CANDIDATES.items():
+        sigs = fn(f, events)
+        tr, cnt = simulate(market, sigs, costs)
+        raw = trades_frame(tr)
+        if raw.empty:
+            report["candidates"][name] = {"signals": len(sigs), "counts": cnt, "verdict": "no trades"}
+            continue
+        acc = {}
+        # user's choice 2026-12-15: medium risk = 2% per trade, 6% daily loss cap; 1% and 3% shown for comparison
+        for rp in (1.0, 2.0, 3.0):
+            taken, summ = run_account(raw, a.start_units, rp, daily_loss_pct=3 * rp)
+            acc[str(rp)] = summ
+            if rp == 2.0:
+                t = taken
+        if t.empty:
+            t = raw.copy()
+        t["regime"] = t["signal_time"].map(regime_at)
+        t["year"] = pd.to_datetime(t["signal_time"]).dt.year
+        t["session"] = pd.to_datetime(t["signal_time"]).map(session_of)
+        t["quarter"] = pd.to_datetime(t["signal_time"]).dt.to_period("Q").astype(str)
+        m = V.metrics(t)
+        tr_st, _ = simulate(market, sigs, stress(costs), seed=7)
+        tr_bs, _ = simulate(market, sigs, costs, seed=7)
+        m_st, m_bs = V.metrics(trades_frame(tr_st)), V.metrics(trades_frame(tr_bs))
+        q = t.groupby("quarter")["r"].mean()
+        wf_pos = float((q > 0).mean())
+        mc = V.monte_carlo(t["r"].to_numpy())
+        groups = {c: V.group_table(t, c) for c in ("regime", "year", "session")}
+        rnd = random_entry(f, market, costs, len(t), np.array([s.sl_dist for s in sigs]), events)
+        beats = sum(m["exp_r"] > x for x in rnd)
+        A = {
+            "A1_pf_gt_1.3": m["pf"] > 1.3,
+            "A2_expectancy_gt_0": m["exp_r"] > 0,
+            "A3_trades_ge_200": m["trades"] >= 200,
+            "A4_cost_stress": m_st["pf"] > 1.0 and m_st["exp_r"] > 0,
+            "A5_dd_le_10pct_at_0.5pct": m["max_dd_pct"] <= 10,
+            "A6_mc_dd95_le_15pct_and_1.5x": mc["dd95_pct"] <= 15 and mc["dd95_pct"] <= 1.5 * max(mc["hist_dd_pct"], 1e-9),
+            "A8_quarters_70pct_positive": wf_pos >= 0.7,
+            "A9_regime_year_session": all(V.group_ok(g) for g in groups.values()),
+            "A12_beats_9_of_10_random": beats >= 9,
+        }
+        res = {"signals": len(sigs), "counts": cnt, "metrics": m, "same_seed_base": m_bs, "cost_stress": m_st,
+               "quarters": {k: round(float(v), 3) for k, v in q.items()}, "quarters_positive": wf_pos, "monte_carlo": mc,
+               "groups": groups, "random_entry_exp_r": rnd, "beats_random": beats, "account": acc,
+               "exit_reasons": t["reason"].value_counts().to_dict(), "mean_sl_usd": float(t["sl_dist"].mean()),
+               "acceptance": A, "passed_screening": all(A.values())}
+        report["candidates"][name] = res
+        log.add(phase=4, stage="round2_screen_full_history", strategy=name, params="fixed (round2.py)", metrics=m,
+                stress=m_st, acceptance=A, beats_random=beats, account=acc)
+        t.to_parquet(out / f"trades_{name}.parquet", index=False)
+        print(f"== {name}: {m['trades']} trades PF {m['pf']:.2f} exp {m['exp_r']:.3f}R passed={res['passed_screening']}")
+    report["trials_logged_total"] = log.count()
+    report["runtime_s"] = round(time.time() - t0)
+    (out / "round2_results.json").write_text(json.dumps(report, indent=2, default=str), encoding="utf-8")
+    md = to_markdown(report)
+    (out / "round2_results.md").write_text(md, encoding="utf-8")
+    print(md)
+    return 0
+
+
+def to_markdown(r: dict) -> str:
+    L = ["# Round 2 screening (history 2024-2026, already seen: screening only)", "",
+         f"Start {r['start_units']} units (cents, or $ on the standard mirror). Trials logged in total: "
+         f"{r['trials_logged_total']}. Runtime {r['runtime_s']} s.", ""]
+    for name, s in r["candidates"].items():
+        L += [f"## {name}", ""]
+        if "metrics" not in s:
+            L += [f"{s.get('verdict')} (signals {s['signals']}, counts {s['counts']})", ""]
+            continue
+        m, b, st = s["metrics"], s["same_seed_base"], s["cost_stress"]
+        L += [f"Signals {s['signals']}; sim counts {s['counts']}", "",
+              "| | trades | PF | exp R | exp $/0.01 lot | win | max DD % at 0.5% |", "| --- | --- | --- | --- | --- | --- | --- |"]
+        for k, x in (("taken (daily rules, 2%)", m), ("all signals, base", b), ("all signals, +50% costs", st)):
+            L.append(f"| {k} | {x['trades']} | {x['pf']:.2f} | {x['exp_r']:.3f} | {x['exp_usd_001']:.3f} | {x['win_rate']:.2f} | {x['max_dd_pct']:.2f} |")
+        mc = s["monte_carlo"]
+        L += ["", "Quarters exp R: " + ", ".join(f"{k}:{v:+.2f}" for k, v in s["quarters"].items()) +
+              f" -> positive {s['quarters_positive']:.0%}",
+              f"Monte Carlo DD95 {mc['dd95_pct']:.2f}% (hist {mc['hist_dd_pct']:.2f}%), losing streak95 {mc['streak95']:.0f}",
+              f"Random entry exp R: {', '.join(f'{x:+.3f}' for x in s['random_entry_exp_r'])} -> beats {s['beats_random']}/10",
+              f"Mean stop ${s['mean_sl_usd']:.2f}; exits {s['exit_reasons']}", ""]
+        for c, rows in s["groups"].items():
+            L.append(f"By {c}: " + "; ".join(f"{x[c]} n={x['trades']} PF={x['pf']}" for x in rows))
+        L += ["", "| account risk/trade | end | return % | max DD % | trades | skipped: min lot too risky | skipped: daily rules |",
+              "| --- | --- | --- | --- | --- | --- | --- |"]
+        for rp, x in s["account"].items():
+            L.append(f"| {rp}% | {x['end']:.0f} | {x['return_pct']:.1f} | {x['max_dd_pct']:.1f} | {x['trades']} | "
+                     f"{x['skipped_min_lot_too_risky']} | {x['skipped_daily_rules']} |")
+        L += ["", "| criterion | pass |", "| --- | --- |"] + [f"| {k} | {'yes' if v else 'NO'} |" for k, v in s["acceptance"].items()]
+        L += ["", f"**Passed screening: {'YES' if s['passed_screening'] else 'NO'}**", ""]
+    return "\n".join(L) + "\n"
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

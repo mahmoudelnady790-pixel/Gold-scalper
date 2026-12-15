@@ -23,6 +23,7 @@ class Costs:
     reject_prob: float = 0.01            # share of entries rejected by the broker
     stops_level_points: float = 31.0
     oz_per_001: float = 1.0              # 0.01 lot = 1 oz
+    max_spread_atr: float = 0.0          # skip entry if spread > this share of ATR(M15) (0 = off)
 
 
 def stress(c: Costs, k: float = 1.5) -> Costs:
@@ -38,6 +39,8 @@ class Signal:
     tp_dist: float          # $ distance from entry to target (0 = none)
     max_minutes: int = 120  # time stop
     tag: str = ""
+    atr: float = 0.0        # ATR(M15) at the signal, for the spread filter
+    be_at_r: float = 0.0    # move the stop to entry (+ spread) once price reaches this many R (0 = off)
 
 
 @dataclass
@@ -79,7 +82,8 @@ def simulate(market: M1Market, signals: list[Signal], costs: Costs, session_clos
     stops_min = costs.stops_level_points * pt
     close_min = int(session_close[:2]) * 60 + int(session_close[3:5])
     trades: list[Trade] = []
-    cnt = {"signals": len(signals), "rejected": 0, "skipped_busy": 0, "skipped_stops": 0, "no_data": 0}
+    cnt = {"signals": len(signals), "rejected": 0, "skipped_busy": 0, "skipped_stops": 0, "no_data": 0,
+           "skipped_spread": 0}
     busy_until = np.datetime64("1970-01-01")
     n = len(market.time)
     for s in sorted(signals, key=lambda x: x.time):
@@ -97,6 +101,9 @@ def simulate(market: M1Market, signals: list[Signal], costs: Costs, session_clos
             cnt["rejected"] += 1
             continue
         spr = max(market.spread[i], costs.min_spread_points) * pt
+        if costs.max_spread_atr and s.atr and spr > costs.max_spread_atr * s.atr:
+            cnt["skipped_spread"] += 1
+            continue
         d = s.direction
         bid0 = market.o[i]
         entry = bid0 + spr + slip if d == 1 else bid0 - slip
@@ -109,6 +116,8 @@ def simulate(market: M1Market, signals: list[Signal], costs: Costs, session_clos
             day_close = market.time[i] + np.timedelta64(1, "m")
         stop_at = min(deadline, day_close)
         exit_px, reason, j = None, "", i
+        be_done = False
+        be_trigger = entry + d * s.be_at_r * s.sl_dist if s.be_at_r else None
         for j in range(i, n):
             if market.time[j] >= stop_at or (j > i and market.time[j] - market.time[j - 1] > np.timedelta64(30, "m")):
                 # time stop, session end, or data gap (break/weekend): exit at this bar's open
@@ -124,11 +133,15 @@ def simulate(market: M1Market, signals: list[Signal], costs: Costs, session_clos
                 lo, hi = market.l[j] + sp, market.h[j] + sp       # ask
                 hit_sl, hit_tp = hi >= sl, (tp is not None and lo <= tp)
             if hit_sl:
-                exit_px, reason = sl - d * slip, "sl"
+                exit_px, reason = sl - d * slip, ("be" if be_done else "sl")
                 break
             if hit_tp:
                 exit_px, reason = tp, "tp"                        # limit fill: no slippage
                 break
+            # break-even is applied after this bar is judged (no intrabar ordering assumption)
+            if be_trigger is not None and not be_done and ((d == 1 and hi >= be_trigger) or (d == -1 and lo <= be_trigger)):
+                sl = entry + d * (sp + slip)                      # cover the exit spread and slippage
+                be_done = True
         if exit_px is None:
             continue
         pnl = (exit_px - entry) * d * costs.oz_per_001 - costs.commission_usd_per_001

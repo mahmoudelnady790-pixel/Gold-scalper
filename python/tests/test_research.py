@@ -119,3 +119,46 @@ def test_experiment_log_counts(tmp_path):
     log.add(a=1)
     log.add(a=2)
     assert log.count() == 2
+
+
+# ---- round 2 -------------------------------------------------------------------------------
+from gold_scalper.research.round2 import CANDIDATES, build_frame, run_account  # noqa: E402
+
+
+def test_break_even_moves_stop_to_entry_plus_costs():
+    m1 = flat_m1()
+    m1.loc[20, "high"] = 2001.40           # +1R reached (entry ask 2000.30, R = 1.0)
+    m1.loc[30, "low"] = 1999.0             # comes back: exits at break-even, not at the -1R stop
+    tr, _ = simulate(M1Market(m1), [Signal(pd.Timestamp("2026-01-05 10:05"), 1, 1.0, 2.0, 300, be_at_r=1.0)], NO_REJECT)
+    assert tr[0].reason == "be" and tr[0].pnl_usd == pytest.approx(0.30)   # stop at entry + spread
+
+
+def test_spread_filter_uses_atr():
+    m1 = flat_m1()
+    c = Costs(reject_prob=0.0, max_spread_atr=0.10)
+    _, cnt = simulate(M1Market(m1), [Signal(pd.Timestamp("2026-01-05 10:05"), 1, 1.0, 2.0, atr=2.0)], c)
+    assert cnt["skipped_spread"] == 1     # 0.30 > 10% of 2.0
+    tr, _ = simulate(M1Market(m1), [Signal(pd.Timestamp("2026-01-05 10:05"), 1, 1.0, 2.0, 10, atr=4.0)], c)
+    assert len(tr) == 1
+
+
+def test_account_sizing_daily_cap_and_min_lot():
+    t = pd.DataFrame({"entry_time": pd.to_datetime(["2026-01-05 10:00", "2026-01-05 11:00", "2026-01-05 12:00",
+                                                    "2026-01-05 13:00", "2026-01-06 10:00"]),
+                      "sl_dist": [10.0, 10.0, 10.0, 10.0, 20.0], "pnl_usd": [-10.0, -10.0, -10.0, 5.0, 40.0]})
+    taken, s = run_account(t, 885.0, 2.0)          # 2% of 885 = 17.7 -> 1 x 0.01 lot at a $10 stop
+    assert list(taken["lots_001"]) == [1, 1, 1]    # 4th trade blocked: 3 a day and the 3% cap
+    assert s["skipped_daily_rules"] == 1 and s["skipped_min_lot_too_risky"] == 1   # $20 stop > 2% at min lot
+    assert s["end"] == pytest.approx(855.0)
+
+
+def test_round2_candidates_no_lookahead():
+    m15 = synthetic_m15(1600)
+    v = _views()
+    f = build_frame(m15, resample(m15, "1h"), v)
+    cut = f["time"].iloc[1100]
+    fp = build_frame(m15[m15["time"] + pd.Timedelta(minutes=15) <= cut], resample(m15, "1h"), v[v["time"] <= cut])
+    for name, fn in CANDIDATES.items():
+        a = [(s.time, s.direction, round(s.sl_dist, 9)) for s in fn(f) if s.time <= cut]
+        b = [(s.time, s.direction, round(s.sl_dist, 9)) for s in fn(fp)]
+        assert a == b, name
