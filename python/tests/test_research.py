@@ -162,3 +162,12 @@ def test_round2_candidates_no_lookahead():
         a = [(s.time, s.direction, round(s.sl_dist, 9)) for s in fn(f) if s.time <= cut]
         b = [(s.time, s.direction, round(s.sl_dist, 9)) for s in fn(fp)]
         assert a == b, name
+
+
+def test_cost_stress_does_not_change_spread_filter_decisions():
+    m1 = flat_m1()
+    c = Costs(reject_prob=0.0, max_spread_atr=0.10)
+    sig = [Signal(pd.Timestamp("2026-01-05 10:05"), 1, 1.0, 2.0, 10, atr=3.5)]   # 0.30 <= 0.35, 0.45 would not be
+    assert len(simulate(M1Market(m1), sig, c)[0]) == 1
+    tr, _ = simulate(M1Market(m1), sig, stress(c))
+    assert len(tr) == 1 and tr[0].pnl_usd == pytest.approx(-0.45 - 2 * 0.045)   # stressed spread + slippage

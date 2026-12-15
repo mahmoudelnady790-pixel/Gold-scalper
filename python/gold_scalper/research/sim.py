@@ -24,11 +24,12 @@ class Costs:
     stops_level_points: float = 31.0
     oz_per_001: float = 1.0              # 0.01 lot = 1 oz
     max_spread_atr: float = 0.0          # skip entry if spread > this share of ATR(M15) (0 = off)
+    cost_mult: float = 1.0               # set by stress(); the spread filter still sees the real spread
 
 
 def stress(c: Costs, k: float = 1.5) -> Costs:
     return replace(c, min_spread_points=c.min_spread_points * k, slippage_points=c.slippage_points * k,
-                   commission_usd_per_001=c.commission_usd_per_001 * k)
+                   commission_usd_per_001=c.commission_usd_per_001 * k, cost_mult=c.cost_mult * k)
 
 
 @dataclass
@@ -101,7 +102,8 @@ def simulate(market: M1Market, signals: list[Signal], costs: Costs, session_clos
             cnt["rejected"] += 1
             continue
         spr = max(market.spread[i], costs.min_spread_points) * pt
-        if costs.max_spread_atr and s.atr and spr > costs.max_spread_atr * s.atr:
+        # the filter judges the market's spread, so a cost stress must not change which trades are taken
+        if costs.max_spread_atr and s.atr and spr / costs.cost_mult > costs.max_spread_atr * s.atr:
             cnt["skipped_spread"] += 1
             continue
         d = s.direction
