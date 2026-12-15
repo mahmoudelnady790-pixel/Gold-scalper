@@ -42,6 +42,7 @@ class Signal:
     tag: str = ""
     atr: float = 0.0        # ATR(M15) at the signal, for the spread filter
     be_at_r: float = 0.0    # move the stop to entry (+ spread) once price reaches this many R (0 = off)
+    max_spread_pts: float = 0.0  # skip entry if the bar spread is above this many points (0 = off)
 
 
 @dataclass
@@ -103,6 +104,9 @@ def simulate(market: M1Market, signals: list[Signal], costs: Costs, session_clos
             continue
         spr = max(market.spread[i], costs.min_spread_points) * pt
         # the filter judges the market's spread, so a cost stress must not change which trades are taken
+        if s.max_spread_pts and market.spread[i] > s.max_spread_pts:
+            cnt["skipped_spread"] += 1
+            continue
         if costs.max_spread_atr and s.atr and spr / costs.cost_mult > costs.max_spread_atr * s.atr:
             cnt["skipped_spread"] += 1
             continue

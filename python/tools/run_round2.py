@@ -22,15 +22,27 @@ from gold_scalper.research import validation as V  # noqa: E402
 from gold_scalper.research.round2 import (CANDIDATES, NEWS_MIN, SESSIONS_ALL, BE_AT_R, MAX_MINUTES, RR,  # noqa: E402
                                           build_frame, run_account)
 from gold_scalper.research.round3 import CANDIDATES3, build_frame3  # noqa: E402
+from gold_scalper.research.round4 import (CANDIDATES4, HOLDOUT_START, SESSION_CLOSE4, build_ctx,  # noqa: E402
+                                          load_key_events)
 from gold_scalper.research.sim import Costs, M1Market, Signal, simulate, stress, trades_frame  # noqa: E402
 from gold_scalper.research.strategies import news_mask, session_mask  # noqa: E402
 from tools.market_profile import load_bars, session_of  # noqa: E402
 
 
-def random_entry(f, market, costs, n, pool, events, seeds=10):
+def in_period(times, period):
+    t = pd.to_datetime(pd.Series(times))
+    if period == "dev":
+        return (t < HOLDOUT_START).to_numpy()
+    if period == "holdout":
+        return (t >= HOLDOUT_START).to_numpy()
+    return np.ones(len(t), bool)
+
+
+def random_entry(f, market, costs, n, pool, events, seeds=10, period="all"):
     """A12: random time (in session, outside news) and random side, with exits drawn from the candidate's own
     signals (stop, target, time stop, break-even), same costs."""
     ok = session_mask(f["time"], SESSIONS_ALL) & ~news_mask(f["time"], events, NEWS_MIN, NEWS_MIN) & f["atr"].notna().to_numpy()
+    ok &= in_period(f["time"], period)
     cand = f[ok].reset_index(drop=True)
     exps = []
     for sd in range(seeds):
@@ -54,7 +66,9 @@ def main() -> int:
     ap.add_argument("--log", type=Path)
     ap.add_argument("--commission", type=float, default=0.0)
     ap.add_argument("--start-units", type=float, default=885.0)
-    ap.add_argument("--round", type=int, default=2, choices=[2, 3])
+    ap.add_argument("--round", type=int, default=2, choices=[2, 3, 4])
+    ap.add_argument("--period", default="all", choices=["all", "dev", "holdout"],
+                    help="round 4: dev = 2024-2025 only; holdout = 2026 only (sealed, run once)")
     a = ap.parse_args()
     t0 = time.time()
     out = a.out_dir
@@ -69,17 +83,33 @@ def main() -> int:
         f = build_frame3(bars["M15"], bars["H1"]).merge(f[["time", "regime_name"]], on="time", how="left")
         cands = CANDIDATES3
     events = load_events(a.news) if a.news and a.news.exists() else None
+    ctx = None
+    if a.round == 4:
+        cands = CANDIDATES4
+        key = load_key_events(a.news) if a.news and a.news.exists() else []
+        ctx = build_ctx(bars["M1"], bars["M15"], key)
+        # round 4 uses the real M1 bar spread (bar minimum, floored at 30 points by Costs)
+        raw_m1 = pd.read_parquet(a.data_dir / "bars_M1.parquet")
+        if "spread" in raw_m1:
+            t = raw_m1["time"]
+            raw_m1["time"] = pd.to_datetime(t, unit="s") if np.issubdtype(t.dtype, np.number) else pd.to_datetime(t)
+            bars["M1"] = bars["M1"].merge(raw_m1[["time", "spread"]], on="time", how="left")
+        print(f"round 4 key news releases {len(key)}, M5 rows {len(ctx['m5'])}, period {a.period}, "
+              f"M1 spread column {'yes' if 'spread' in bars['M1'] else 'NO'}")
     market = M1Market(bars["M1"])
     costs = Costs(commission_usd_per_001=a.commission, max_spread_atr=0.10)
     extra = (f"H1 trend up/down share {(f.h1_trend == 1).mean():.1%}/{(f.h1_trend == -1).mean():.1%}" if "h1_trend" in f
              else f"H1 ADX<20 share {(f.adx_h1 < 20).mean():.1%}")
     print(f"loaded in {time.time() - t0:.0f} s; M15 rows {len(f)}, {extra}, news {len(events or [])}")
 
-    regime_at = f.set_index("time")["regime_name"]
-    report = {"round": a.round, "costs": costs.__dict__, "start_units": a.start_units, "candidates": {}}
+    regime_tab = f[["time", "regime_name"]].sort_values("time")
+    report = {"round": a.round, "period": a.period, "costs": costs.__dict__, "start_units": a.start_units, "candidates": {}}
     for name, fn in cands.items():
-        sigs = fn(f, events)
-        tr, cnt = simulate(market, sigs, costs)
+        sigs = fn(ctx if ctx is not None else f, events)
+        keep = in_period([s.time for s in sigs], a.period) if sigs else []
+        sigs = [s for s, k in zip(sigs, keep) if k]
+        sc = SESSION_CLOSE4.get(name, "21:00")
+        tr, cnt = simulate(market, sigs, costs, session_close=sc)
         raw = trades_frame(tr)
         if raw.empty:
             report["candidates"][name] = {"signals": len(sigs), "counts": cnt, "verdict": "no trades"}
@@ -95,19 +125,21 @@ def main() -> int:
                 t = taken
         if t.empty:
             t = raw.copy()
-        t["regime"] = t["signal_time"].map(regime_at)
+        t = t.sort_values("signal_time").reset_index(drop=True)
+        t["regime"] = pd.merge_asof(t[["signal_time"]].rename(columns={"signal_time": "time"}).astype("datetime64[ns]"),
+                                    regime_tab.astype({"time": "datetime64[ns]"}), on="time", direction="backward")["regime_name"].to_numpy()
         t["year"] = pd.to_datetime(t["signal_time"]).dt.year
         t["session"] = pd.to_datetime(t["signal_time"]).map(session_of)
         t["quarter"] = pd.to_datetime(t["signal_time"]).dt.to_period("Q").astype(str)
         m = V.metrics(t)
-        tr_st, _ = simulate(market, sigs, stress(costs), seed=7)
-        tr_bs, _ = simulate(market, sigs, costs, seed=7)
+        tr_st, _ = simulate(market, sigs, stress(costs), session_close=sc, seed=7)
+        tr_bs, _ = simulate(market, sigs, costs, session_close=sc, seed=7)
         m_st, m_bs = V.metrics(trades_frame(tr_st)), V.metrics(trades_frame(tr_bs))
         q = t.groupby("quarter")["r"].mean()
         wf_pos = float((q > 0).mean())
         mc = V.monte_carlo(t["r"].to_numpy())
         groups = {c: V.group_table(t, c) for c in ("regime", "year", "session")}
-        rnd = random_entry(f, market, costs, len(t), sigs, events)
+        rnd = random_entry(f, market, costs, len(t), sigs, events, period=a.period)
         beats = sum(m["exp_r"] > x for x in rnd)
         A = {
             "A1_pf_gt_1.3": m["pf"] > 1.3,
@@ -126,21 +158,22 @@ def main() -> int:
                "exit_reasons": t["reason"].value_counts().to_dict(), "mean_sl_usd": float(t["sl_dist"].mean()),
                "acceptance": A, "passed_screening": all(A.values())}
         report["candidates"][name] = res
-        log.add(phase=4, stage=f"round{a.round}_screen_full_history", strategy=name, params=f"fixed (round{a.round}.py)", metrics=m,
+        log.add(phase=4, stage=f"round{a.round}_screen_{a.period}", strategy=name, params=f"fixed (round{a.round}.py)", metrics=m,
                 stress=m_st, acceptance=A, beats_random=beats, account=acc)
         t.to_parquet(out / f"trades_{name}.parquet", index=False)
         print(f"== {name}: {m['trades']} trades PF {m['pf']:.2f} exp {m['exp_r']:.3f}R passed={res['passed_screening']}")
     report["trials_logged_total"] = log.count()
     report["runtime_s"] = round(time.time() - t0)
-    (out / f"round{a.round}_results.json").write_text(json.dumps(report, indent=2, default=str), encoding="utf-8")
+    sfx = f"_{a.period}" if a.round == 4 else ""
+    (out / f"round{a.round}{sfx}_results.json").write_text(json.dumps(report, indent=2, default=str), encoding="utf-8")
     md = to_markdown(report)
-    (out / f"round{a.round}_results.md").write_text(md, encoding="utf-8")
+    (out / f"round{a.round}{sfx}_results.md").write_text(md, encoding="utf-8")
     print(md)
     return 0
 
 
 def to_markdown(r: dict) -> str:
-    L = [f"# Round {r.get('round', 2)} screening (history 2024-2026, already seen: screening only)", "",
+    L = [f"# Round {r.get('round', 2)} screening, period {r.get('period', 'all')}", "",
          f"Start {r['start_units']} units (cents, or $ on the standard mirror). Trials logged in total: "
          f"{r['trials_logged_total']}. Runtime {r['runtime_s']} s.", ""]
     for name, s in r["candidates"].items():

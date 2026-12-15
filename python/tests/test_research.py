@@ -205,3 +205,71 @@ def test_n2_fires_on_strong_ny_open_bar_only():
     sigs = CANDIDATES3["N2_ny_open_momentum"](f)
     assert len(sigs) == 1 and sigs[0].direction == 1 and sigs[0].time == t[1]
     assert sigs[0].sl_dist == pytest.approx(6.0 + 0.2) and sigs[0].tp_dist == pytest.approx(12.4)
+
+
+# ---- Round 4 ----
+from gold_scalper.research.round4 import CANDIDATES4, build_ctx, m5_bars  # noqa: E402
+
+
+def synthetic_m1(days=8, seed=3):
+    rng = np.random.default_rng(seed)
+    t = pd.date_range("2026-01-05 00:00", periods=days * 1440, freq="1min")
+    vol = 0.15 * (1 + 0.9 * np.sin(np.arange(len(t)) / 700.0)) + 0.01   # quiet and busy stretches
+    c = 2000 + np.cumsum(rng.normal(0, 1, len(t)) * vol)
+    o = np.r_[c[0], c[:-1]]
+    hi = np.maximum(o, c) + rng.uniform(0, 1, len(t)) * vol
+    lo = np.minimum(o, c) - rng.uniform(0, 1, len(t)) * vol
+    return pd.DataFrame({"time": t, "open": o, "high": hi, "low": lo, "close": c, "spread": 30})
+
+
+def test_signal_max_spread_points_filter():
+    m1 = flat_m1(spread=60)
+    tr, cnt = simulate(M1Market(m1), [Signal(pd.Timestamp("2026-01-05 10:05"), 1, 1.0, 2.0, max_spread_pts=40)], NO_REJECT)
+    assert not tr and cnt["skipped_spread"] == 1
+
+
+def test_m5_bars_from_m1():
+    m1 = synthetic_m1(1)
+    b = m5_bars(m1)
+    assert len(b) == 288 and b["high"].iloc[0] == pytest.approx(m1["high"].iloc[:5].max())
+    assert b["close"].iloc[0] == pytest.approx(m1["close"].iloc[4])
+
+
+def test_r1_trades_strong_release_move_only():
+    m1 = synthetic_m1(2)
+    m15 = resample(m1.drop(columns="spread"), "15min")
+    e1, e2 = pd.Timestamp("2026-01-06 15:30"), pd.Timestamp("2026-01-06 17:00")
+    i1 = m1.index[m1["time"] == e1][0]
+    m1.loc[i1:i1 + 4, ["open", "high", "low", "close"]] = m1.loc[i1, "open"]   # flat, then a +$20 jump by minute 5
+    m1.loc[i1 + 4, ["high", "close"]] = m1.loc[i1, "open"] + 20
+    ctx = build_ctx(m1, m15, [e1, e2])
+    sigs = CANDIDATES4["R1_post_news"](ctx)
+    assert [s.time for s in sigs] == [e1 + pd.Timedelta(minutes=5)]
+    assert sigs[0].direction == 1 and sigs[0].sl_dist == pytest.approx(10.0) and sigs[0].tp_dist == pytest.approx(15.0)
+    assert sigs[0].max_spread_pts == 40 and sigs[0].max_minutes == 30
+
+
+def test_r2_fades_first_touch_of_round_level():
+    t = pd.date_range("2026-01-05 10:05", periods=16, freq="5min")
+    n = len(t)
+    m5 = pd.DataFrame({"time": t, "open": 2004.0, "high": 2005.0, "low": 2003.0, "close": 2004.0, "atr": 3.0})
+    m5.loc[13, ["open", "high", "low", "close"]] = [2002.0, 2002.5, 1999.0, 2001.0]   # wick through 2000, close above
+    m5.loc[14, ["open", "high", "low", "close"]] = [2001.0, 2001.5, 1999.5, 2000.5]   # second touch: ignored
+    sigs = CANDIDATES4["R2_round_fade"]({"m5": m5})
+    assert len(sigs) == 1 and sigs[0].direction == 1 and sigs[0].time == t[13]
+    assert sigs[0].sl_dist == pytest.approx(1.0 + 1.5) and sigs[0].tp_dist == pytest.approx(2.5)
+
+
+def test_round4_candidates_no_lookahead():
+    m1 = synthetic_m1(9)
+    m15 = resample(m1.drop(columns="spread"), "15min")
+    ctx = build_ctx(m1, m15)
+    cut = pd.Timestamp("2026-01-12 18:00")
+    m1p = m1[m1["time"] < cut]
+    ctxp = build_ctx(m1p, m15[m15["time"] + pd.Timedelta(minutes=15) <= cut])
+    for name in ("R2_round_fade", "R3_squeeze_breakout"):
+        fn = CANDIDATES4[name]
+        a = [(s.time, s.direction, round(s.sl_dist, 9)) for s in fn(ctx) if s.time <= cut]
+        b = [(s.time, s.direction, round(s.sl_dist, 9)) for s in fn(ctxp)]
+        assert a == b, name
+    assert len([s for s in CANDIDATES4["R3_squeeze_breakout"](ctx) if s.time <= cut]) > 0
